@@ -16,12 +16,13 @@ PROJECT_DIR = Path(__file__).resolve().parents[2]
 INTERRUPT_MODES = ("auto", "speech", "wake_word", "off")
 
 # Kept short on purpose: a Pi reads the prompt at tens of tokens per second.
+# Keep this short and positive. Told that it doesn't know the time and should admit what it doesn't
+# know, a model this small says "I don't know" to one simple question in four.
 DEFAULT_SYSTEM_PROMPT = """\
-You are Fikiti, a friendly voice assistant running on a Raspberry Pi, with no internet access.
-Answer from what you already know. You don't know the current time or date.
-Your replies are spoken aloud: use one or two short, plain, conversational sentences.
+You are Fikiti, a helpful voice assistant. Answer each question directly and correctly in one or two short, plain \
+sentences, as they will be spoken aloud.
 Never use markdown, lists, code, emoji or URLs.
-If you don't know something, say so briefly instead of guessing."""
+You are offline, so you can't know today's news or anything personal about the user."""
 
 
 @dataclass
