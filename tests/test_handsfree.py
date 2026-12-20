@@ -265,7 +265,13 @@ def test_resolve_interrupt(mode, device, wake, expected):
 @pytest.mark.parametrize(
     "text, expected",
     [("Stop.", True), ("No, stop!", True), ("Okay, never mind.", True), ("That's enough, thanks.", True),
-     ("Thank you.", False), ("Stop the music and play jazz", False), ("What's a stop sign?", False)],
+     ("Nice, you can stop now.", True), ("Can you stop talking, please?", True), ("Stop, stop, stop!", True),
+     ("I said be quiet.", True), ("Yes, you should stop.", True), ("That’ll be all, thank you.", True),
+     ("Okay, go back to sleep now.", True),
+     ("Thank you.", False), ("Stop the music and play jazz", False), ("What's a stop sign?", False),
+     ("Can you stop the timer?", False), ("You can stop the timer now.", False), ("Good.", False), ("", False),
+     ("Should you stop at a red light?", False), ("How can I stop now?", False), ("Nice, what can you do?", False),
+     ("Is that all?", False), ("When did they stop?", False)],
 )
 def test_is_stop_phrase(text, expected):
     assert is_stop_phrase(text) is expected

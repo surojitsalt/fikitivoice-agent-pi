@@ -35,11 +35,14 @@ class Stopped(Exception):
 HEADPHONE_HINTS = ("headphone", "airpods", "earpods", "buds", "headset")
 
 # Said on their own (after removing filler words), these end the turn instead of going to the model.
-STOP_PHRASES = {
-    "stop", "stop it", "stop talking", "cancel", "never mind", "nevermind", "forget it",
-    "be quiet", "quiet", "shut up", "enough", "that's enough", "that's all", "nothing",
-}
-_FILLERS = {"okay", "ok", "please", "thanks", "thank", "you", "now", "just", "oh", "um", "uh", "no", "fikiti"}
+# "Stop", however politely: "Nice, you can stop now." It has to be the whole sentence, so that
+# "stop the timer" and "should you stop at a red light" are still commands and questions.
+_STOP = (r"(?:stop(?: it| that| there| talking| listening)?|cancel(?: that)?|never ?mind|forget (?:about )?it|be quiet"
+         r"|quiet|shut up|enough|that's enough|that's all|that(?:'ll| will) be all|nothing|go (?:back )?to sleep)")
+_ASIDE = (r"(?:okay|ok|oh|um|uh|no|yes|yeah|nice|great|good|cool|perfect|fine|right|all right|alright|well|thanks|thank you"
+          r"|please|just|now|then|for now|fikiti)")
+_ASKING = r"(?:(?:you|we) (?:can|could|may|should|must)|(?:can|could|will|would) you|i (?:want|need) you to|i'd like you to|i said)"
+_STOP_SENTENCE = re.compile(rf"(?:{_ASIDE} )*(?:{_ASKING} )?(?:{_ASIDE} )*{_STOP}(?: {_STOP}| {_ASIDE})*")
 
 
 def resolve_interrupt(mode: str, output_device: str, wake_available: bool) -> str:
@@ -60,8 +63,8 @@ def resolve_interrupt(mode: str, output_device: str, wake_available: bool) -> st
 
 
 def is_stop_phrase(text: str) -> bool:
-    words = [w for w in re.sub(r"[^a-z' ]", " ", text.lower()).split() if w not in _FILLERS]
-    return bool(words) and " ".join(words) in STOP_PHRASES
+    words = re.sub(r"[^a-z' ]", " ", text.lower().replace("’", "'")).split()
+    return bool(_STOP_SENTENCE.fullmatch(" ".join(words)))
 
 
 class HandsFree:

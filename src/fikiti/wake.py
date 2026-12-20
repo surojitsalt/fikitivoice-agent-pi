@@ -131,7 +131,8 @@ def strip_wake_phrase(text: str, phrase: str, woke: bool = False) -> tuple[str, 
     """Remove the wake phrase, and anything said before it, from a transcript.
 
     Returns (the rest, whether it was found). An exact match can be anywhere, and the
-    last word of the phrase is enough ("Fikiti, what time is it?"). Speech recognition
+    last word of the phrase is enough ("Fikiti, what time is it?", and the other way
+    round, "What time is it, Fikiti?"). Speech recognition
     also writes a made-up name in many ways ("Hey Fickety", "Hey for kitty"). So if the
     detector `woke` on this speech, an opening that sounds roughly like the phrase counts too.
     """
@@ -140,11 +141,27 @@ def strip_wake_phrase(text: str, phrase: str, woke: bool = False) -> tuple[str, 
         return text.strip(), False
     pattern = r"\b(?:" + r"\W+".join(words) + r"|" + words[-1] + r")\b[\W_]*"
     matches = list(re.finditer(pattern, text, flags=re.IGNORECASE))
-    end = matches[-1].end() if matches else _sounds_like(text, phrase) if woke else 0
+    if matches:
+        end = matches[-1].end()
+        before = text[:matches[-1].start()].strip(" ,")
+        just_the_name = matches[-1].group().lower().startswith(words[-1])
+        if not woke and just_the_name and before and end == len(text):  # "What time is it, Fikiti?"
+            return before + (text[-1] if text[-1] in ".?!" else ""), True
+    else:
+        end = _sounds_like(text, phrase) if woke else _misspelled_name(text, phrase)
     if not end:
         return text.strip(), False
     rest = text[end:].strip()
     return (rest[:1].upper() + rest[1:]), True
+
+
+def _misspelled_name(text: str, phrase: str) -> int:
+    """Where the name ends if `text` opens with it under another spelling: "Fikitty, what time is it?"
+
+    Nothing else backs this up, unlike when the detector woke, so it has to sound exactly right.
+    """
+    first = re.match(r"[\W_]*([A-Za-z]+)[\W_]*", text)
+    return first.end() if first and _sound(first[1].lower()) == _sound(phrase.lower().split()[-1]) else 0
 
 
 def _sounds_like(text: str, phrase: str, cutoff: float = 0.6) -> int:

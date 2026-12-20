@@ -32,6 +32,27 @@ def test_misspellings_of_fikiti_are_stripped(heard):
 
 
 @pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Fikitty, what time is it?", "What time is it?"),  # written by Moonshine in a follow-up
+        ("Fickety, stop.", "Stop."),
+        ("Fikitty.", ""),
+        ("What time is it, Fikiti?", "What time is it?"),
+        ("You can stop now, Fikiti.", "You can stop now."),
+        ("Thanks Fikiti", "Thanks"),
+    ],
+)
+def test_the_name_alone_in_a_follow_up(text, expected):
+    assert strip_wake_phrase(text, "hey fikiti") == (expected, True)
+
+
+@pytest.mark.parametrize("text", ["Facility managers, what do they do?", "Fidgety children, any advice?",
+                                  "Fifty plus five", "Forget it.", "Fix it, please."])
+def test_words_like_the_name_are_kept(text):
+    assert strip_wake_phrase(text, "hey fikiti") == (text, False)
+
+
+@pytest.mark.parametrize(
     "text",
     ["Hey there, how are you?", "Hey, what time is it?", "Hey, forget it.", "Hey, figure out twelve times nine.",
      "Hey kitty", "A fifty percent discount", "He fixed it", "Hi, can you feed the cat?", "A kitty", "OK, forget it"],

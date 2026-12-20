@@ -8,11 +8,14 @@ import re
 
 from .numbers import format_number
 
+# Anything people put in front of a sum. This can be generous, because what's left has to be a sum and nothing else.
 _PREAMBLE = re.compile(
-    r"^(?:(?:what(?:'s| is)|whats|what does|how much is|how much are|calculate|compute|work out"
-    r"|figure out|solve|tell me|do you know|the answer to|the result of)\s+)+"
+    r"^(?:(?:what(?:'s| is| does)?|whats|how much (?:is|are)|calculate|compute|work out|figure out|solve"
+    r"|(?:do |if |whether )?you (?:know|can tell me)|tell me|let me know|if|whether"
+    r"|i(?:'m| am| was)? ask(?:ing|ed)(?: you)?|i (?:just )?want(?:ed)? to know|i(?:'d| would) like to know"
+    r"|the answer (?:to|of)|the result of|the sum of|no|well|and|then|now)\s+)+"
 )
-_TRAILER = re.compile(r"\s+(?:equal|equals|make|come to)$")
+_TRAILER = re.compile(r"\s+(?:equals?|makes?|comes? to|is)$")
 
 # Spoken operator → (Python, how to say it back). Tried in this order.
 _OPS = [
