@@ -1,0 +1,46 @@
+# Fikiti settings. Anything left out falls back to the defaults in src/fikiti/config.py.
+
+llm:
+  model: llama3.2:1b          # switch to llama3.2:3b if answers are too weak
+  host: http://localhost:11434
+  temperature: 0.6
+  num_ctx: 4096
+  keep_alive: 30m             # how long Ollama keeps the model loaded after the last request
+  max_history_turns: 10       # user+assistant pairs remembered in a conversation
+  auto_start: true            # start Ollama in the background if it isn't running (local host only)
+  # system_prompt: |          # uncomment to override the built-in voice-oriented prompt
+  #   You are Fikiti, ...
+
+stt:
+  model: mlx-community/whisper-small-mlx   # mlx-community/whisper-large-v3-turbo for better accuracy
+  language: en                # null to let Whisper guess the language
+  initial_prompt: null        # e.g. "Talking to Fikiti." to help Whisper spell names
+  max_seconds: 30             # longest recording kept, push-to-talk or hands-free
+
+tts:
+  model_path: models/kokoro-v1.0.onnx      # relative paths are resolved against this file's folder
+  voices_path: models/voices-v1.0.bin
+  voice: af_heart
+  speed: 1.0
+  lang: en-us
+
+listen:                       # hands-free mode (--hands-free)
+  threshold: 0.5              # speech probability (0-1) that starts an utterance; raise it in a noisy room
+  end_silence_ms: 600         # this much quiet means you've finished; raise it if you get cut off mid-sentence
+  min_speech_ms: 250          # shorter sounds (coughs, clicks) are ignored
+  pre_roll_ms: 300            # audio kept from just before you started, so the first word isn't clipped
+  resume_delay_ms: 300        # wait after Fikiti stops talking before listening, so it doesn't hear its own echo
+  interrupt: auto             # how to cut Fikiti off mid-answer: speech (just talk; needs headphones), wake_word
+                              # (say the wake word; fine on speakers), off, or auto (speech if the output looks
+                              # like headphones, otherwise wake_word)
+
+wake:                         # --wake mode
+  model: hey_jarvis           # built-in: hey_jarvis, alexa, hey_mycroft, hey_marvin; or a path to your own .onnx
+  threshold: 0.5              # raise it if Fikiti wakes up by mistake, lower it if it misses you
+  listen_seconds: 6           # after the wake word alone, how long to wait for your question
+  follow_up_seconds: 8        # after an answer, how long a follow-up doesn't need the wake word
+  chime: true                 # short sound when Fikiti wakes up
+
+log:
+  dir: ~/Library/Logs/Fikiti  # fikiti.log (warnings, errors) and turns.jsonl (timings); see `fikiti stats`
+  turns: true                 # record how long each stage of every turn took; never what was said
