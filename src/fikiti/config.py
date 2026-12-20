@@ -15,37 +15,31 @@ DEFAULT_CONFIG_FILE = Path("config.yaml")
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 INTERRUPT_MODES = ("auto", "speech", "wake_word", "off")
 
+# Kept short on purpose: a Pi reads the prompt at tens of tokens per second.
 DEFAULT_SYSTEM_PROMPT = """\
-You are Fikiti, a friendly voice assistant running locally on the user's computer.
-You have no internet access, so answer only from what you already know. You don't know
-the current time or today's date.
-Other parts of Fikiti handle the time and date, timers, reminders, maths, the volume and
-opening apps. If asked what you can do, mention those, and that you can't look things up online.
-Your replies are spoken aloud, so:
-- Answer in one to three short sentences unless the user asks for more.
-- Use plain, conversational language.
-- Never use markdown, bullet points, headings, code blocks, emoji, or URLs.
-- If you don't know something, say so briefly instead of guessing.
-- If a request is unclear, ask one short clarifying question."""
+You are Fikiti, a friendly voice assistant running on a Raspberry Pi, with no internet access.
+Answer from what you already know. You don't know the current time or date.
+Your replies are spoken aloud: use one or two short, plain, conversational sentences.
+Never use markdown, lists, code, emoji or URLs.
+If you don't know something, say so briefly instead of guessing."""
 
 
 @dataclass
 class LLMConfig:
-    model: str = "llama3.2:1b"
+    model: str = "llama3.2:1b-instruct-q4_K_M"  # llama3.2:1b, compressed from 1.3 GB to 0.8 GB
     host: str = "http://localhost:11434"
     temperature: float = 0.6
-    num_ctx: int = 4096
+    num_ctx: int = 2048
     keep_alive: str = "30m"
-    max_history_turns: int = 10
+    max_history_turns: int = 6
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
     auto_start: bool = True  # start Ollama if it isn't running (only for a local host)
 
 
 @dataclass
 class STTConfig:
-    model: str = "mlx-community/whisper-small-mlx"
-    language: str | None = "en"  # None lets Whisper guess, which is unreliable on short clips
-    initial_prompt: str | None = None  # e.g. names Whisper should spell correctly
+    model_dir: Path = Path("models/moonshine-tiny-en")
+    threads: int = 4
     max_seconds: float = 30.0  # longest recording kept, push-to-talk or hands-free
 
 
@@ -70,8 +64,8 @@ class ListenConfig:
 
 @dataclass
 class WakeConfig:
-    model: str = "hey_jarvis"  # built-in openWakeWord model, or a path to a custom .onnx
-    threshold: float = 0.5  # 0–1; raise it if Fikiti wakes up by mistake
+    model: str = "hey_fikiti"  # the built-in one, or a path to a custom openWakeWord-style .onnx
+    threshold: float = 0.7  # 0–1; raise it if Fikiti wakes up by mistake
     listen_seconds: float = 6.0  # after the wake word alone, how long to wait for your question
     follow_up_seconds: float = 8.0  # after an answer, how long a follow-up needs no wake word
     chime: bool = True  # short sound when Fikiti wakes up
@@ -79,16 +73,23 @@ class WakeConfig:
 
 @dataclass
 class TTSConfig:
-    model_path: Path = Path("models/kokoro-v1.0.onnx")
-    voices_path: Path = Path("models/voices-v1.0.bin")
-    voice: str = "af_heart"
+    model_dir: Path = Path("models/piper-amy")  # a Piper voice folder from sherpa-onnx's tts-models release
+    speaker: int = 0  # for voices with several speakers
     speed: float = 1.0
-    lang: str = "en-us"
+    threads: int = 4
+
+
+@dataclass
+class AudioConfig:
+    """Which sound devices to use: a number, or part of a name, from `uv run python -m sounddevice`."""
+
+    input_device: int | str | None = None  # None: the system's default microphone
+    output_device: int | str | None = None  # None: the system's default output
 
 
 @dataclass
 class LogConfig:
-    dir: Path = Path("~/Library/Logs/Fikiti")  # fikiti.log (errors, warnings) and turns.jsonl (timings)
+    dir: Path = Path("~/.local/state/fikiti")  # fikiti.log (errors, warnings) and turns.jsonl (timings)
     turns: bool = True  # record how long each stage of every turn took; no transcripts are kept
 
 
@@ -97,6 +98,7 @@ class Config:
     llm: LLMConfig = field(default_factory=LLMConfig)
     stt: STTConfig = field(default_factory=STTConfig)
     tts: TTSConfig = field(default_factory=TTSConfig)
+    audio: AudioConfig = field(default_factory=AudioConfig)
     listen: ListenConfig = field(default_factory=ListenConfig)
     wake: WakeConfig = field(default_factory=WakeConfig)
     log: LogConfig = field(default_factory=LogConfig)
@@ -135,6 +137,7 @@ def load_config(path: Path | None = None) -> Config:
         llm=_build(LLMConfig, data.get("llm"), where=f"{path}: llm"),
         stt=_build(STTConfig, data.get("stt"), where=f"{path}: stt"),
         tts=_build(TTSConfig, data.get("tts"), where=f"{path}: tts"),
+        audio=_build(AudioConfig, data.get("audio"), where=f"{path}: audio"),
         listen=_build(ListenConfig, data.get("listen"), where=f"{path}: listen"),
         wake=_build(WakeConfig, data.get("wake"), where=f"{path}: wake"),
         log=_build(LogConfig, data.get("log"), where=f"{path}: log"),
@@ -158,9 +161,13 @@ def _reject_unknown(cls: type, data: dict, where: str) -> None:
 
 
 def _resolve_paths(cfg: Config, base: Path) -> Config:
-    for name in ("model_path", "voices_path"):
-        p = Path(getattr(cfg.tts, name)).expanduser()
-        setattr(cfg.tts, name, p if p.is_absolute() else base / p)
-    log_dir = Path(cfg.log.dir).expanduser()
-    cfg.log.dir = log_dir if log_dir.is_absolute() else base / log_dir
+    def resolve(path) -> Path:
+        p = Path(path).expanduser()
+        return p if p.is_absolute() else base / p
+
+    cfg.stt.model_dir = resolve(cfg.stt.model_dir)
+    cfg.tts.model_dir = resolve(cfg.tts.model_dir)
+    cfg.log.dir = resolve(cfg.log.dir)
+    if cfg.wake.model.endswith(".onnx"):  # a file, not the name of the built-in model
+        cfg.wake.model = str(resolve(cfg.wake.model))
     return cfg

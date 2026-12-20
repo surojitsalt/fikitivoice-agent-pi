@@ -63,10 +63,10 @@ def test_everything_else_goes_to_the_model():
 
 def test_a_failing_after_action_is_reported_not_raised(capsys):
     def boom():
-        raise RuntimeError("osascript failed")
+        raise RuntimeError("the display went away")
 
     reply(FakeSession(), None, "Mute", verbose=False, skills=FakeSkills(("volume", SkillReply("Muting.", then=boom))))
-    assert "osascript failed" in capsys.readouterr().err
+    assert "the display went away" in capsys.readouterr().err
 
 
 def test_announcer_speaks_and_is_active_until_done(capsys):

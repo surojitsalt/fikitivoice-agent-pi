@@ -20,7 +20,7 @@ from .logs import TurnLog, log, setup_logging, summarize
 from .skills import Skills, default_skills
 from .skills.timers import Timers
 from .speech import Speaker, open_speaker
-from .stt import WhisperSTT
+from .stt import MoonshineSTT
 from .text import SentenceChunker
 from .ui import Announcer, ms, reply
 from .vad import Listener, SileroVAD
@@ -30,7 +30,7 @@ COMMANDS_HELP = "/reset clears the conversation, /quit exits, Ctrl-C stops a rep
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="fikiti", description="Fikiti, a local voice assistant.")
+    parser = argparse.ArgumentParser(prog="fikiti", description="Fikiti, a local voice assistant for the Raspberry Pi.")
     parser.add_argument("-c", "--config", type=Path, help="path to config.yaml (default: ./config.yaml, else the project's own)")
     _add_chat_options(parser)
     sub = parser.add_subparsers(dest="command", metavar="command")
@@ -46,11 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     ui.add_argument("--port", type=int, default=8765, help="port on 127.0.0.1 (default: 8765)")
     ui.add_argument("--no-browser", action="store_true", help="don't open the page automatically")
     ui.add_argument("--demo", action="store_true", help="play a scripted conversation: no models, no microphone")
-    menubar = sub.add_parser("menubar", help="run Fikiti from the menu bar, listening in the background")
-    start_in = menubar.add_mutually_exclusive_group()
-    start_in.add_argument("--always", action="store_true", help="start always listening, not waiting for the wake word")
-    start_in.add_argument("--paused", action="store_true", help="start paused, with the microphone off")
-    sub.add_parser("download-models", help="download the Whisper and Kokoro model files")
+    sub.add_parser("download-models", help="download the speech recognition and voice files (about 50 MB)")
     args = parser.parse_args(argv)
 
     try:
@@ -70,10 +66,6 @@ def main(argv: list[str] | None = None) -> int:
 
             return webui.run(cfg, mode="always" if args.always else "paused" if args.paused else "wake",
                              port=args.port, open_browser=not args.no_browser, demo=args.demo)
-        if args.command == "menubar":
-            from . import menubar_app  # loads AppKit, so only when asked for
-
-            return menubar_app.run(cfg, mode="always" if args.always else "paused" if args.paused else "wake")
         if args.command == "download-models":
             return doctor.download_models(cfg)
         if args.command == "say":
@@ -117,7 +109,7 @@ def _add_chat_options(parser: argparse.ArgumentParser, inherit: bool = False) ->
 
 @dataclass
 class Mic:
-    stt: WhisperSTT
+    stt: MoonshineSTT
     recorder: Recorder
 
 
@@ -155,23 +147,23 @@ def run_chat(
     with ExitStack() as stack:
         speaker: Speaker | None = None
         if not mute:
-            started = _begin(f"Loading voice {cfg.tts.voice}")
+            started = _begin(f"Loading voice {cfg.tts.model_dir.name}")
             try:
-                speaker = stack.enter_context(open_speaker(cfg.tts))
+                speaker = stack.enter_context(open_speaker(cfg.tts, device=cfg.audio.output_device))
                 _done(started, verbose)
-            except Exception as e:  # missing model files, unknown voice, no output device…
+            except Exception as e:  # missing model files, no output device…
                 print(flush=True)
                 print(f"warning: speech is off ({e}). Replies will be text only.", file=sys.stderr)
 
         mic: Mic | None = None
         if listen:
-            started = _begin(f"Loading Whisper {cfg.stt.model.rsplit('/', 1)[-1]}")
+            started = _begin(f"Loading speech recognition {cfg.stt.model_dir.name}")
             try:
-                stt = WhisperSTT(cfg.stt)
+                stt = MoonshineSTT(cfg.stt)
                 stt.warm_up()
-                mic = Mic(stt, Recorder(stt.sample_rate, cfg.stt.max_seconds))
+                mic = Mic(stt, Recorder(stt.sample_rate, cfg.stt.max_seconds, cfg.audio.input_device))
                 _done(started, verbose)
-            except Exception as e:  # model not downloaded, MLX unavailable…
+            except Exception as e:  # model not downloaded, for example
                 print(flush=True)
                 print(f"warning: voice input is off ({e}). Type your messages instead.", file=sys.stderr)
 
@@ -194,14 +186,14 @@ def _run_hands_free(
     stack: ExitStack,
     session: ChatSession,
     speaker: Speaker | None,
-    stt: WhisperSTT,
+    stt: MoonshineSTT,
     use_wake_word: bool,
     verbose: bool,
     skills: Skills | None,
     announcer: Announcer,
     turn_log: TurnLog,
 ) -> int:
-    output = output_device_name()
+    output = output_device_name(cfg.audio.output_device)
     interrupt = resolve_interrupt(cfg.listen.interrupt, output, wake_available=True)
     if verbose and speaker is not None:
         print(f"(interrupt mode: {interrupt}, output device: {output or 'unknown'})")
@@ -221,7 +213,7 @@ def _run_hands_free(
 
     started = _begin("Opening the microphone")
     try:
-        stream = stack.enter_context(MicStream(stt.sample_rate))
+        stream = stack.enter_context(MicStream(stt.sample_rate, device=cfg.audio.input_device))
         listener = Listener(cfg.listen, cfg.stt.max_seconds, stream, SileroVAD())
     except Exception as e:
         print(flush=True)
@@ -307,7 +299,7 @@ def _listen(mic: Mic, verbose: bool) -> tuple[str, float, float, float] | None:
         print(f"  (that was long, so only the first {mic.recorder.max_seconds:.0f} s were kept)")
     try:
         result = mic.stt.transcribe(audio)
-    except Exception as e:  # a Whisper failure shouldn't end the chat
+    except Exception as e:  # one failure shouldn't end the chat
         log.exception("transcription failed")
         print(f"error: couldn't transcribe that ({type(e).__name__}: {e})", file=sys.stderr)
         return None
@@ -327,7 +319,7 @@ def _listen(mic: Mic, verbose: bool) -> tuple[str, float, float, float] | None:
 
 def run_say(cfg: Config, text: str) -> int:
     try:
-        with open_speaker(cfg.tts, warm_up=False) as speaker:
+        with open_speaker(cfg.tts, warm_up=False, device=cfg.audio.output_device) as speaker:
             chunker = SentenceChunker()
             for sentence in [*chunker.feed(text), chunker.flush()]:
                 if sentence:

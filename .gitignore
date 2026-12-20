@@ -14,3 +14,6 @@ models/
 
 # Editor settings stay local
 .vscode/
+
+# Practice recordings for the wake word
+training/data/

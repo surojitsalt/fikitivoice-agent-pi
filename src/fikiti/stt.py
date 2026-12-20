@@ -1,27 +1,25 @@
-"""Speech to text with Whisper on the Apple Silicon GPU (mlx-whisper)."""
+"""Speech to text with Moonshine, a small model made for devices like the Raspberry Pi."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 import numpy as np
 
 from .config import STTConfig
 
-SAMPLE_RATE = 16_000  # what Whisper expects
+SAMPLE_RATE = 16_000  # what Moonshine expects
 MIN_SECONDS = 0.3
+MODEL_FILES = ("encoder_model.ort", "decoder_model_merged.ort", "tokens.txt")
 
-# Whisper invents text ("Thank you.") for background noise. Those segments come
-# back with a high no-speech probability but a log-probability just above
-# Whisper's own -1.0 cutoff (measured about -0.96), so we use a stricter one.
-# Real speech measured: no_speech ≈ 0.01, avg_logprob ≈ -0.2.
-NO_SPEECH_PROB = 0.6
-NOISE_LOGPROB = -0.5
+# What Moonshine writes for plain background noise (measured on white noise). Nobody
+# says only this to an assistant, so it's treated as hearing nothing.
+NOISE_TEXTS = {"you", "you you"}
 
-
-MIC_PERMISSION_HELP = (
-    "The microphone is recording complete silence. Check that your terminal app is allowed "
-    "to use it: System Settings → Privacy & Security → Microphone."
+SILENT_MIC_HELP = (
+    "The microphone is recording complete silence. Check that it's plugged in and chosen as the "
+    "input device, and that it isn't muted or turned down (run `alsamixer`, then press F4)."
 )
 
 
@@ -35,28 +33,27 @@ class Transcript:
     problem: str | None = None  # why nothing was recognized, in words for the user
 
 
-class WhisperSTT:
+class MoonshineSTT:
     sample_rate = SAMPLE_RATE
 
     def __init__(self, cfg: STTConfig) -> None:
-        from huggingface_hub import snapshot_download
-        from huggingface_hub.utils import disable_progress_bars
+        missing = [name for name in MODEL_FILES if not (cfg.model_dir / name).exists()]
+        if missing:
+            raise STTError(f"Speech recognition files missing from {cfg.model_dir}: {', '.join(missing)}. "
+                           "Run `uv run fikiti download-models`.")
 
-        disable_progress_bars()  # mlx-whisper's cache lookup would otherwise draw a progress bar
-        try:
-            snapshot_download(cfg.model, local_files_only=True)
-        except Exception as e:
-            raise STTError(
-                f"Whisper model {cfg.model} isn't downloaded. Run `uv run fikiti download-models`."
-            ) from e
-
-        import mlx_whisper  # imported here so text-only runs don't load MLX
+        import sherpa_onnx  # imported here so text-only runs don't load it
 
         self.cfg = cfg
-        self._transcribe = mlx_whisper.transcribe
+        self._recognizer = sherpa_onnx.OfflineRecognizer.from_moonshine_v2(
+            encoder=str(cfg.model_dir / "encoder_model.ort"),
+            decoder=str(cfg.model_dir / "decoder_model_merged.ort"),
+            tokens=str(cfg.model_dir / "tokens.txt"),
+            num_threads=cfg.threads,
+        )
 
     def warm_up(self) -> None:
-        """Load the model and compile GPU kernels (~0.8 s) before the user is waiting."""
+        """Run the model once, so the first real question isn't slower than the rest."""
         self._run(np.zeros(SAMPLE_RATE, dtype=np.float32))
 
     def transcribe(self, audio: np.ndarray) -> Transcript:
@@ -64,20 +61,18 @@ class WhisperSTT:
         if len(audio) < MIN_SECONDS * SAMPLE_RATE:
             return Transcript("", "That was too short. Speak after pressing Enter, then press Enter again.")
         if not np.any(audio):
-            return Transcript("", MIC_PERMISSION_HELP)
-        text = " ".join(seg["text"].strip() for seg in self._run(audio) if is_speech(seg)).strip()
+            return Transcript("", SILENT_MIC_HELP)
+        text = self._run(audio).strip()
+        if is_noise(text):
+            text = ""
         return Transcript(text, None if text else "I didn't catch that.")
 
-    def _run(self, audio: np.ndarray) -> list[dict]:
-        result = self._transcribe(
-            audio,
-            path_or_hf_repo=self.cfg.model,
-            language=self.cfg.language,
-            initial_prompt=self.cfg.initial_prompt,
-            condition_on_previous_text=False,  # each utterance stands alone
-        )
-        return result["segments"]
+    def _run(self, audio: np.ndarray) -> str:
+        stream = self._recognizer.create_stream()
+        stream.accept_waveform(SAMPLE_RATE, audio)
+        self._recognizer.decode_stream(stream)
+        return stream.result.text
 
 
-def is_speech(segment: dict) -> bool:
-    return not (segment["no_speech_prob"] > NO_SPEECH_PROB and segment["avg_logprob"] < NOISE_LOGPROB)
+def is_noise(text: str) -> bool:
+    return re.sub(r"[^a-z ]", "", text.lower()).strip() in NOISE_TEXTS | {""} and not re.search(r"\d", text)

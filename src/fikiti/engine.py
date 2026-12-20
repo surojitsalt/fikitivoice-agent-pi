@@ -1,7 +1,6 @@
-"""The menu-bar app's engine: loads everything once, and runs hands-free mode on a worker thread.
+"""The engine behind the web page: loads everything once, and runs hands-free mode on a worker thread.
 
-Nothing here touches AppKit (that's menubar_app.py), so it can be tested on its own.
-The menu only reads `state`, `describe()` and `last_exchange`, and calls the methods.
+The page only reads its state and calls its methods, so it can be tested on its own.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ from .logs import TurnLog, setup_logging
 from .skills import Skills, default_skills
 from .skills.timers import Timers
 from .speech import Speaker, open_speaker
-from .stt import WhisperSTT
+from .stt import MoonshineSTT
 from .ui import Announcer
 from .vad import Listener, SileroVAD
 from .wake import WakeWordDetector
@@ -36,7 +35,7 @@ class Parts:
 
     session: ChatSession
     speaker: Speaker | None
-    stt: WhisperSTT
+    stt: MoonshineSTT
     wake: WakeWordDetector | None
     skills: Skills | None
     announcer: Announcer
@@ -45,8 +44,8 @@ class Parts:
     interrupt: str
 
 
-class MenuStatus:
-    """Stands in for the terminal status line, keeping the latest text for the menu to show."""
+class LatestStatus:
+    """Stands in for the terminal status line, keeping the latest text for the page to show."""
 
     def __init__(self) -> None:
         self.text: str | None = None
@@ -69,7 +68,7 @@ class Engine:
         self.parts: Parts | None = None
         self.error: str | None = None
         self.speech_problem: str | None = None  # why the voice couldn't be loaded, if it couldn't
-        self.status = MenuStatus()
+        self.status = LatestStatus()
         # Told ("heard" | "reply" | "alert", text) as the conversation happens.
         self.on_event = on_event or (lambda kind, text: None)
         self._load = loader or self._load_parts
@@ -82,14 +81,14 @@ class Engine:
         self._logged_state: str | None = None
         self._shut_down = False
 
-    # ------------------------------------------------------------ what the menu calls
+    # ------------------------------------------------------------ what the page calls
 
     def start(self) -> None:
         """Load the models (slow), then start listening. Run it on a background thread."""
         try:
             self.parts = self._load()
         except Exception as e:
-            log.exception("menu bar: couldn't start")
+            log.exception("engine: couldn't start")
             self.error = f"Couldn't start: {e}"
             return
         if self.parts.speaker is None:
@@ -121,14 +120,14 @@ class Engine:
         if self._shut_down:
             return
         self._shut_down = True
-        log.info("menu bar: shutting down")
+        log.info("engine: shutting down")
         with self._lock:
             self._stop_worker()
         if self.parts:
             self.parts.timers.cancel_all()
         self._stack.close()
 
-    # ------------------------------------------------------------ what the menu shows
+    # ------------------------------------------------------------ what the page shows
 
     @property
     def state(self) -> str:
@@ -189,7 +188,7 @@ class Engine:
     def log_state_change(self) -> None:
         state = self.state
         if state != self._logged_state:
-            log.info("menu bar: %s", state)
+            log.info("engine: %s", state)
             self._logged_state = state
 
     # ------------------------------------------------------------ the worker
@@ -223,14 +222,14 @@ class Engine:
         self.stop_talking()
         self._worker.join(timeout=15)
         if self._worker.is_alive():
-            log.warning("menu bar: the listening thread didn't stop within 15 s")
+            log.warning("engine: the listening thread didn't stop within 15 s")
         self._worker = None
         self.status.clear()
 
     def _listen(self, stop: threading.Event) -> None:
         p = self.parts
         try:
-            with self._make_mic(p.stt.sample_rate) as stream:  # closed again when paused: the mic light goes off
+            with self._make_mic(p.stt.sample_rate, device=self.cfg.audio.input_device) as stream:  # closed again when paused
                 listener = Listener(self.cfg.listen, self.cfg.stt.max_seconds, stream, self._make_vad())
                 hands_free = self._make_hands_free(
                     p.session, p.speaker if self.speak else None, p.stt, listener, p.wake, self.cfg.wake,
@@ -248,34 +247,34 @@ class Engine:
                 if hands_free.run() != 0 and not stop.is_set():
                     self.error = "Listening stopped after repeated errors (see the log)."
         except Exception as e:
-            log.exception("menu bar: listening failed")
+            log.exception("engine: listening failed")
             if not stop.is_set():
                 self.error = f"Listening failed: {e}"
 
     def _load_parts(self) -> Parts:
         cfg = self.cfg
         setup_logging(cfg.log)
-        log.info("menu bar: starting in %s mode", self.mode)
+        log.info("engine: starting in %s mode", self.mode)
         session = ChatSession(cfg.llm)
         if not connect(cfg.llm, session):
             raise RuntimeError(f"Ollama didn't answer at {cfg.llm.host}")
 
         speaker = None
         try:
-            speaker = self._stack.enter_context(open_speaker(cfg.tts))
+            speaker = self._stack.enter_context(open_speaker(cfg.tts, device=cfg.audio.output_device))
         except Exception as e:
-            log.warning("menu bar: speech is off: %s", e)
+            log.warning("engine: speech is off: %s", e)
             self.speech_problem = str(e)
-        stt = WhisperSTT(cfg.stt)
+        stt = MoonshineSTT(cfg.stt)
         stt.warm_up()
         wake = None
         try:
             wake = WakeWordDetector(cfg.wake.model, cfg.wake.threshold)
         except Exception as e:
-            log.warning("menu bar: no wake word: %s", e)
+            log.warning("engine: no wake word: %s", e)
 
         announcer = Announcer(speaker, on_alert=lambda message: self.on_event("alert", message))
         timers = Timers(announcer)
-        interrupt = resolve_interrupt(cfg.listen.interrupt, output_device_name(), wake_available=wake is not None)
+        interrupt = resolve_interrupt(cfg.listen.interrupt, output_device_name(cfg.audio.output_device), wake_available=wake is not None)
         return Parts(session, speaker, stt, wake, default_skills(timers), announcer, timers,
                      TurnLog.from_config(cfg.log), interrupt)

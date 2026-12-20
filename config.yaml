@@ -1,28 +1,29 @@
-# Fikiti settings. Anything left out falls back to the defaults in src/fikiti/config.py.
+# Fikiti settings for the Raspberry Pi. Anything left out falls back to the defaults in src/fikiti/config.py.
 
 llm:
-  model: llama3.2:1b          # switch to llama3.2:3b if answers are too weak
+  model: llama3.2:1b-instruct-q4_K_M   # 0.8 GB. Smaller and faster, but weaker: qwen2.5:0.5b (0.4 GB)
   host: http://localhost:11434
   temperature: 0.6
-  num_ctx: 4096
-  keep_alive: 30m             # how long Ollama keeps the model loaded after the last request
-  max_history_turns: 10       # user+assistant pairs remembered in a conversation
+  num_ctx: 2048               # how much conversation fits; more uses more memory
+  keep_alive: 30m             # how long Ollama keeps the model loaded after the last request; -1 for always
+  max_history_turns: 6        # question-and-answer pairs remembered; more means slower answers
   auto_start: true            # start Ollama in the background if it isn't running (local host only)
   # system_prompt: |          # uncomment to override the built-in voice-oriented prompt
   #   You are Fikiti, ...
 
-stt:
-  model: mlx-community/whisper-small-mlx   # mlx-community/whisper-large-v3-turbo for better accuracy
-  language: en                # null to let Whisper guess the language
-  initial_prompt: null        # e.g. "Talking to Fikiti." to help Whisper spell names
+stt:                          # speech to text: Moonshine tiny
+  model_dir: models/moonshine-tiny-en      # relative paths are resolved against this file's folder
+  threads: 4
   max_seconds: 30             # longest recording kept, push-to-talk or hands-free
 
-tts:
-  model_path: models/kokoro-v1.0.onnx      # relative paths are resolved against this file's folder
-  voices_path: models/voices-v1.0.bin
-  voice: af_heart
+tts:                          # text to speech: a Piper voice
+  model_dir: models/piper-amy
   speed: 1.0
-  lang: en-us
+  threads: 4
+
+audio:                        # leave empty for the system's defaults. `uv run python -m sounddevice` lists devices
+  input_device:               # a number, or part of a name, e.g. "USB"
+  output_device:
 
 listen:                       # hands-free mode (--hands-free)
   threshold: 0.5              # speech probability (0-1) that starts an utterance; raise it in a noisy room
@@ -35,12 +36,12 @@ listen:                       # hands-free mode (--hands-free)
                               # like headphones, otherwise wake_word)
 
 wake:                         # --wake mode
-  model: hey_jarvis           # built-in: hey_jarvis, alexa, hey_mycroft, hey_marvin; or a path to your own .onnx
-  threshold: 0.5              # raise it if Fikiti wakes up by mistake, lower it if it misses you
+  model: hey_fikiti           # built in; or the path to your own openWakeWord-style .onnx
+  threshold: 0.7              # raise it if Fikiti wakes up by mistake, lower it if it misses you
   listen_seconds: 6           # after the wake word alone, how long to wait for your question
   follow_up_seconds: 8        # after an answer, how long a follow-up doesn't need the wake word
   chime: true                 # short sound when Fikiti wakes up
 
 log:
-  dir: ~/Library/Logs/Fikiti  # fikiti.log (warnings, errors) and turns.jsonl (timings); see `fikiti stats`
+  dir: ~/.local/state/fikiti  # fikiti.log (warnings, errors) and turns.jsonl (timings); see `fikiti stats`
   turns: true                 # record how long each stage of every turn took; never what was said

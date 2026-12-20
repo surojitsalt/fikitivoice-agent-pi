@@ -6,7 +6,7 @@ import pytest
 
 from fikiti.config import Config
 from fikiti.logs import TurnLog
-from fikiti.menubar import Engine, Parts
+from fikiti.engine import Engine, Parts
 
 
 class FakeSession:
@@ -37,7 +37,7 @@ class FakeTimers:
 class FakeMic:
     opened = closed = 0
 
-    def __init__(self, sample_rate):
+    def __init__(self, sample_rate, device=None):
         pass
 
     def __enter__(self):
@@ -207,35 +207,12 @@ def test_state_changes_are_logged_once(caplog):
         engine.start()
         engine.log_state_change()
         engine.log_state_change()
-    assert [r.getMessage() for r in caplog.records] == ["menu bar: starting", "menu bar: paused"]
+    assert [r.getMessage() for r in caplog.records] == ["engine: starting", "engine: paused"]
 
 
 def test_unknown_mode_is_rejected():
     with pytest.raises(ValueError):
         make_engine("sometimes")
-
-
-# ---------------------------------------------------------------- the rumps menu around it
-
-
-def test_menu_draws_the_engine_state():
-    rumps = pytest.importorskip("rumps")
-    from fikiti.menubar_app import ICONS, FikitiMenu, shorten
-
-    engine, parts = make_engine("paused")
-    engine.start()
-    menu = FikitiMenu(engine)
-    menu.timer.stop()
-    menu.refresh()
-    assert menu.title == ICONS["paused"]
-    assert menu.state_item.title == "Paused · the microphone is off"
-    assert menu.mode_items["paused"].state == 1 and menu.mode_items["wake"].state == 0
-
-    parts.session.history += [{"role": "user", "content": "Tell me a long story " * 5}, {"role": "assistant", "content": "Once upon a time."}]
-    menu.refresh()
-    assert menu.you_item.title.startswith("You: Tell me a long story") and menu.you_item.title.endswith("…")
-    assert menu.reply_item.title == "Fikiti: Once upon a time."
-    assert shorten("a   b\nc") == "a b c"
 
 
 def test_speech_note_explains_silence():
@@ -246,5 +223,5 @@ def test_speech_note_explains_silence():
     engine.speak = False
     assert engine.speech_note == "Spoken replies are turned off."
     parts.speaker = None
-    engine.speech_problem = "Kokoro file missing: /somewhere/models/kokoro-v1.0.onnx"
-    assert engine.speech_note == "Spoken replies are off: Kokoro file missing: /somewhere/models/kokoro-v1.0.onnx"
+    engine.speech_problem = "Voice files missing from /somewhere/models/piper-amy"
+    assert engine.speech_note == "Spoken replies are off: Voice files missing from /somewhere/models/piper-amy"

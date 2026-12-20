@@ -25,6 +25,7 @@ from importlib.resources import files
 from urllib.parse import parse_qs, urlparse
 
 from .config import Config
+from .skills.apps import has_display
 
 log = logging.getLogger("fikiti")
 
@@ -214,7 +215,7 @@ class DemoEngine:
     SCRIPT = [
         ("sleeping", 2.5, None),
         ("hearing", 2.0, None),
-        ("thinking", 1.0, ("heard", "Hey Jarvis, what time is it?")),
+        ("thinking", 1.0, ("heard", "Hey Fikiti, what time is it?")),
         ("speaking", 2.5, ("reply", "It's 3:42 PM.")),
         ("listening", 2.0, None),
         ("hearing", 2.0, None),
@@ -228,12 +229,12 @@ class DemoEngine:
     ]
     demo = True
     speech_note = "Demo: a scripted conversation, with no voice and no microphone. Run `uv run fikiti ui` for the real thing."
-    LABELS = {"sleeping": "Sleeping · say “hey jarvis”", "listening": "Listening…", "hearing": "Hearing you…",
+    LABELS = {"sleeping": "Sleeping · say “hey fikiti”", "listening": "Listening…", "hearing": "Hearing you…",
               "thinking": "Thinking…", "speaking": "Speaking…", "paused": "Paused · the microphone is off"}
 
     def __init__(self, on_event: Callable[[str, str], None], mode: str = "wake") -> None:
         self.on_event = on_event
-        self.mode, self.speak, self.wake_phrase = mode, True, "hey jarvis"
+        self.mode, self.speak, self.wake_phrase = mode, True, "hey fikiti"
         self._step, self._skip = 0, threading.Event()
         self._stopped = threading.Event()
 
@@ -281,7 +282,7 @@ def run(cfg: Config, mode: str = "wake", port: int = DEFAULT_PORT, open_browser:
     if demo:
         engine = DemoEngine(conversation.on_event, mode)
     else:
-        from .menubar import Engine
+        from .engine import Engine
 
         engine = Engine(cfg, mode, on_event=conversation.on_event)
     try:
@@ -293,7 +294,7 @@ def run(cfg: Config, mode: str = "wake", port: int = DEFAULT_PORT, open_browser:
 
     threading.Thread(target=engine.start, name="fikiti-load", daemon=True).start()
     print(f"Fikiti is at {server.url}  (Ctrl-C to quit)")
-    if open_browser:
+    if open_browser and has_display():  # without a desktop this could start a text browser in the terminal
         webbrowser.open(server.url)
     try:
         server.serve_forever(poll_interval=0.25)

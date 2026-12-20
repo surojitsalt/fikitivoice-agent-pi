@@ -1,6 +1,6 @@
 """Spoken numbers to digits: "twenty five" → 25, "one and a half" → 1.5.
 
-Whisper usually writes numbers as digits, but small ones often come out as
+Speech recognition usually writes numbers as digits, but small ones often come out as
 words ("two minutes", "a hundred"), so skills normalize them first.
 """
 

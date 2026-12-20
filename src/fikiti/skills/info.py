@@ -6,7 +6,7 @@ import re
 
 HELP = (
     "I can chat and answer questions from what I know, tell you the time and date, set timers and "
-    "reminders, do maths, change the volume, and open apps on this Mac. I can't look things up online."
+    "reminders, do maths, change the volume, and open apps on this Raspberry Pi. I can't look things up online."
 )
 _HELP = re.compile(
     r"^(?:help|what can you do|what else can you do|what can you help (?:me )?with|what are you able to do"

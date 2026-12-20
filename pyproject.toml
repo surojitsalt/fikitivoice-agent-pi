@@ -1,20 +1,19 @@
 [project]
 name = "fikiti"
 version = "0.1.0"
-description = "A local voice assistant built on Ollama and llama3.2:1b"
+description = "Fikiti for the Raspberry Pi: a small, fully local voice assistant"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 dependencies = [
     "httpx>=0.28.1",
-    "huggingface-hub>=2.4.0",
-    "kokoro-onnx>=0.6.1",
-    "mlx-whisper>=0.4.3",
-    "numpy>=2.5.5",
+    "numpy>=2.0",
     "ollama>=0.6.3",
-    "openwakeword>=0.4,<0.5",  # wake.py resets its internal feature buffers
-    "pyyaml>=6.0.4",
-    "rumps>=0.4.0",
-    "silero-vad>=6.2.3",
+    "onnxruntime>=1.20",
+    "pyyaml>=6.0",
+    # Not 2.x: it no longer includes the espeak-ng part that Piper voices need. The core package
+    # holds the engine itself; uv doesn't pick it up from sherpa-onnx, so it's listed here too.
+    "sherpa-onnx==1.13.8",
+    "sherpa-onnx-core==1.13.8",
     "sounddevice>=0.5.6",
 ]
 
@@ -27,5 +26,5 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
-    "pytest>=9.2.0",
+    "pytest>=9.0",
 ]

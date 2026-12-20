@@ -16,7 +16,7 @@ from .config import WakeConfig
 from .llm import ChatSession
 from .skills import Skills
 from .speech import Speaker
-from .stt import MIC_PERMISSION_HELP, WhisperSTT
+from .stt import SILENT_MIC_HELP, MoonshineSTT
 from .logs import TurnLog
 from .ui import StatusLine, Turn, reply
 from .vad import Listener
@@ -24,10 +24,13 @@ from .wake import WakeWordDetector, strip_wake_phrase
 
 log = logging.getLogger("fikiti")
 MAX_FAILURES_IN_A_ROW = 3
+# The wake phrase is noticed up to about 0.25 s after it ends. If speech goes on for less than
+# this after that, it was the phrase alone (utterances also keep about 0.1 s of trailing quiet).
+PHRASE_ALONE_SECONDS = 0.3
 
 
 class Stopped(Exception):
-    """Raised inside the loop when asked to stop (the menu-bar app switching modes or quitting)."""
+    """Raised inside the loop when asked to stop (the web page switching modes, or quitting)."""
 
 HEADPHONE_HINTS = ("headphone", "airpods", "earpods", "buds", "headset")
 
@@ -44,9 +47,13 @@ def resolve_interrupt(mode: str, output_device: str, wake_available: bool) -> st
 
     "auto" picks speech only when the output looks like headphones: through
     speakers the mic hears Fikiti, and it would keep interrupting itself.
+    The Pi's own headphone socket ("bcm2835 Headphones") doesn't count, because
+    what's plugged into it is usually a speaker.
     """
     if mode == "auto":
-        mode = "speech" if any(h in output_device.lower() for h in HEADPHONE_HINTS) else "wake_word"
+        name = output_device.lower()
+        headphones = any(h in name for h in HEADPHONE_HINTS) and "bcm2835" not in name
+        mode = "speech" if headphones else "wake_word"
     if mode == "wake_word" and not wake_available:
         return "off"
     return mode
@@ -72,7 +79,7 @@ class HandsFree:
         self,
         session: ChatSession,
         speaker: Speaker | None,
-        stt: WhisperSTT,
+        stt: MoonshineSTT,
         listener: Listener,
         wake: WakeWordDetector | None,
         wake_cfg: WakeConfig,
@@ -135,7 +142,7 @@ class HandsFree:
                 print()
                 return 0
             except Exception as e:
-                # One bad turn (a Whisper hiccup, say) shouldn't end the session; a run of them should.
+                # One bad turn (a speech recognition hiccup, say) shouldn't end the session; a run of them should.
                 failures += 1
                 log.exception("hands-free turn failed")
                 self.status.clear()
@@ -157,7 +164,7 @@ class HandsFree:
 
         text, said_wake = result.text, False
         if text and self.wake is not None:
-            text, said_wake = strip_wake_phrase(text, self.wake.phrase)
+            text, said_wake = strip_wake_phrase(text, self.wake.phrase, woke)
         if not text:
             if woke or said_wake:  # just the wake phrase: now wait for the question
                 awake, listen_until = True, self.clock() + self.wake_cfg.listen_seconds
@@ -194,12 +201,14 @@ class HandsFree:
         """Collect the next utterance that counts.
 
         need_wake: only an utterance during which the wake phrase is heard counts.
-            Speech is tracked all along, so "Hey Jarvis, what time is it?" in one
+            Speech is tracked all along, so "Hey Fikiti, what time is it?" in one
             breath comes back whole (the phrase is stripped from the transcript).
         until: return (None, False) if no speech has started by then.
-        Returns (audio, whether the wake phrase was heard).
+        The wake phrase on its own isn't returned: the question that follows it is.
+        Returns (audio, whether the wake phrase was heard in it).
         """
         woke = False
+        woke_after = 0.0  # seconds into the utterance when the wake phrase was noticed
         deaf_until = 0.0
         self._awake = not need_wake
         already_talking = self._awake and self.listener.detector.in_speech  # e.g. they interrupted Fikiti
@@ -221,11 +230,17 @@ class HandsFree:
             if need_wake and not woke and self.wake(frame):
                 woke = self._awake = True
                 self._on_wake()
+                woke_after = self.listener.detector.seconds
                 if not self.listener.detector.in_speech:  # the phrase alone: wait a while for the question
                     until = self.clock() + self.wake_cfg.listen_seconds
-                    need_wake = False
+                    woke = need_wake = False
             utterance = self.listener.step(frame, self._on_state)
-            if utterance is not None and (woke or not need_wake):
+            if utterance is None:
+                continue
+            if woke and len(utterance) / self.stt.sample_rate - woke_after < PHRASE_ALONE_SECONDS:
+                until = self.clock() + self.wake_cfg.listen_seconds  # the phrase alone, as above
+                woke = need_wake = False
+            elif woke or not need_wake:
                 return utterance, woke
 
     def _on_wake(self) -> None:
@@ -236,7 +251,7 @@ class HandsFree:
     def _on_state(self, state: str) -> None:
         if state == "muted":
             self.status.clear()
-            print(f"warning: {MIC_PERMISSION_HELP}", file=sys.stderr)
+            print(f"warning: {SILENT_MIC_HELP}", file=sys.stderr)
             self.status.show(self._idle_text())
         elif self._awake:
             self.status.show("hearing you…" if state == "hearing" else "listening…")

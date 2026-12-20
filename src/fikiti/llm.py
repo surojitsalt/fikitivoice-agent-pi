@@ -9,7 +9,6 @@ import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
@@ -40,7 +39,7 @@ def _translate_errors(cfg: LLMConfig):
     except (ConnectionError, httpx.TransportError) as e:
         raise OllamaUnavailable(
             f"Can't reach Ollama at {cfg.host}. Start it with `ollama serve` "
-            "(or open the Ollama app) and try again."
+            "and try again."
         ) from e
     except ollama.ResponseError as e:
         if e.status_code == 404:
@@ -50,21 +49,19 @@ def _translate_errors(cfg: LLMConfig):
         raise LLMError(f"Ollama error: {e.error}") from e
 
 
-OLLAMA_APP = Path("/Applications/Ollama.app")
-
-
 def is_local(host: str) -> bool:
     return urlparse(host if "://" in host else f"http://{host}").hostname in ("localhost", "127.0.0.1", "::1")
 
 
-def start_ollama(run=subprocess.run, popen=subprocess.Popen, app: Path = OLLAMA_APP) -> str | None:
-    """Start the local Ollama server in the background. Returns how, or None if it isn't installed."""
-    if app.exists():
-        run(["open", "-g", "-a", str(app)], capture_output=True, timeout=10)  # -g: stay in the background
-        return "the Ollama app"
+def start_ollama(popen=subprocess.Popen) -> str | None:
+    """Start the local Ollama server in the background. Returns how, or None if it isn't installed.
+
+    Ollama's installer sets up a service that starts with the Pi, so this is only
+    for when that service is missing or stopped.
+    """
     if exe := shutil.which("ollama"):
         popen([exe, "serve"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-              start_new_session=True)  # keeps running after Fikiti exits, like the app would
+              start_new_session=True)  # keeps running after Fikiti exits
         return "ollama serve"
     return None
 
@@ -106,8 +103,11 @@ def connect(cfg: LLMConfig, session: "ChatSession") -> bool:
 class ChatSession:
     """One conversation with the model.
 
-    History holds whole user/assistant turns and is trimmed to the most recent
-    `max_history_turns`, which keeps prompts short and the 1B model focused.
+    History holds whole user/assistant turns, at most `max_history_turns` of them, which
+    keeps prompts short and the 1B model focused. Ollama remembers the prompt it read last
+    and only reads what's new, as long as the start is unchanged. So when the history is
+    full, half of it goes at once: dropping one turn each time would change the start every
+    time, and make the Pi read the whole conversation again before every answer.
     """
 
     def __init__(self, cfg: LLMConfig, client: ollama.Client | None = None) -> None:
@@ -119,8 +119,13 @@ class ChatSession:
         """Check the model is installed, then load it into memory so the first reply is fast."""
         with _translate_errors(self.cfg):
             self.client.show(self.cfg.model)
-            # An empty message list loads the model without generating anything.
-            self.client.chat(model=self.cfg.model, messages=[], keep_alive=self.cfg.keep_alive)
+            # Have it read the system prompt now, so the first question doesn't wait for that.
+            # The options must match stream_reply's, or Ollama would load the model again.
+            self.client.chat(model=self.cfg.model, messages=self.messages(), keep_alive=self.cfg.keep_alive,
+                             options={**self._options(), "num_predict": 1})
+
+    def _options(self) -> dict:
+        return {"temperature": self.cfg.temperature, "num_ctx": self.cfg.num_ctx}
 
     def stream_reply(self, user_text: str) -> Iterator[str]:
         """Send `user_text` and yield the reply as it streams in.
@@ -138,7 +143,7 @@ class ChatSession:
                     messages=self.messages(),
                     stream=True,
                     keep_alive=self.cfg.keep_alive,
-                    options={"temperature": self.cfg.temperature, "num_ctx": self.cfg.num_ctx},
+                    options=self._options(),
                 )
                 try:
                     for chunk in stream:
@@ -170,6 +175,7 @@ class ChatSession:
         self.history.clear()
 
     def _trim(self) -> None:
-        limit = max(self.cfg.max_history_turns, 0) * 2
-        if len(self.history) > limit:
-            self.history = self.history[len(self.history) - limit :]
+        turns = max(self.cfg.max_history_turns, 0)
+        if len(self.history) > turns * 2:
+            keep = (turns + 1) // 2 * 2
+            self.history = self.history[len(self.history) - keep :]

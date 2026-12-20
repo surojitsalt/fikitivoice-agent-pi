@@ -230,60 +230,91 @@ def test_real_timers_go_off_and_can_be_cancelled():
 # ---------------------------------------------------------------- apps
 
 
+def desktop_file(folder, file, name, extra=""):
+    (folder / file).write_text(f"[Desktop Entry]\nType=Application\nName={name}\nName[de]=x\nExec=run %U\n{extra}")
+
+
 @pytest.fixture
 def apps(tmp_path):
-    for name in ("Safari", "Google Chrome", "Visual Studio Code", "System Settings", "Weather"):
-        (tmp_path / f"{name}.app").mkdir()
-    (tmp_path / "Adobe Acrobat DC").mkdir()
-    (tmp_path / "Adobe Acrobat DC" / "Adobe Acrobat.app").mkdir()
+    desktop_file(tmp_path, "chromium.desktop", "Chromium", "[Desktop Action new]\nName=New Window\n")
+    desktop_file(tmp_path, "lxterminal.desktop", "LXTerminal")
+    desktop_file(tmp_path, "pcmanfm.desktop", "File Manager PCManFM")
+    desktop_file(tmp_path, "code.desktop", "Visual Studio Code")
+    desktop_file(tmp_path, "weather.desktop", "Weather")
+    desktop_file(tmp_path, "helper.desktop", "Secret Helper", "NoDisplay=true\n")
+    (tmp_path / "broken.desktop").write_text("not a desktop file")
     ran = []
-    skill = AppSkill(app_dirs=[tmp_path, tmp_path / "missing"],
-                     run=lambda cmd, **kw: (ran.append(cmd), SimpleNamespace(returncode=0))[1])
+    skill = AppSkill(app_dirs=[tmp_path, tmp_path / "missing"], popen=lambda cmd, **kw: ran.append(cmd),
+                     which=lambda name: f"/usr/bin/{name}", display=lambda: True)
     return skill, ran
 
 
 @pytest.mark.parametrize(
-    "said, app",
+    "said, app, file",
     [
-        ("Open Safari.", "Safari"), ("Could you open Chrome please?", "Google Chrome"), ("Launch VS Code", "Visual Studio Code"),
-        ("Open settings", "System Settings"), ("Open safary", "Safari"), ("Open the Weather app", "Weather"),
-        ("Open Acrobat", "Adobe Acrobat"),
+        ("Open Chromium.", "Chromium", "chromium"), ("Could you open the browser please?", "Chromium", "chromium"),
+        ("Launch VS Code", "Visual Studio Code", "code"), ("Open the terminal", "LXTerminal", "lxterminal"),
+        ("Open chromum", "Chromium", "chromium"), ("Open the file manager", "File Manager PCManFM", "pcmanfm"),
+        ("Open the Weather app", "Weather", "weather"),
     ],
 )
-def test_open_apps(apps, said, app):
+def test_open_apps(apps, said, app, file):
     skill, ran = apps
     assert ask(skill, said) == f"Opening {app}."
-    assert Path(ran[0][1]).stem == app and ran[0][0] == "open"
+    assert ran == [["/usr/bin/gtk-launch", f"{file}.desktop"]]
 
 
 def test_unknown_apps(apps):
     skill, ran = apps
     assert ask(skill, "Open Spotify") == "I couldn't find an app called spotify."
+    assert ask(skill, "Open secret helper") == "I couldn't find an app called secret helper."  # hidden from the menu
     assert ask(skill, "Run a mile") is None  # not about apps at all
     assert ran == []
 
 
-def test_app_that_fails_to_open(tmp_path):
-    (tmp_path / "Safari.app").mkdir()
-    skill = AppSkill(app_dirs=[tmp_path], run=lambda cmd, **kw: SimpleNamespace(returncode=1))
-    assert ask(skill, "open safari") == "Sorry, I couldn't open Safari."
+def test_apps_need_a_desktop(apps):
+    skill, ran = apps
+    skill.display = lambda: False
+    assert ask(skill, "Open Chromium") == "I can't open Chromium: this Pi isn't running a desktop."
+    skill.display, skill.which = (lambda: True), (lambda name: None)
+    assert ask(skill, "Open Chromium") == "Sorry, I couldn't open Chromium."
+    assert ran == []
 
 
 # ---------------------------------------------------------------- volume
 
 
-@pytest.fixture
-def volume():
-    state = {"level": 40, "scripts": []}
+class FakeMixer:
+    """Answers like wpctl or amixer would, for one output."""
 
-    def run(cmd, **kw):
-        script = cmd[2]
-        state["scripts"].append(script)
-        if script.startswith("set volume output volume"):
-            state["level"] = int(script.split()[4])
-        return SimpleNamespace(returncode=0, stdout=str(state["level"]), stderr="")
+    def __init__(self, tools, pipewire_running=True, controls=("Capture", "PCM"), mute_switch=True):
+        self.tools, self.pipewire_running, self.controls, self.mute_switch = tools, pipewire_running, controls, mute_switch
+        self.level, self.muted, self.ran = 40, False, []
+        self.skill = VolumeSkill(run=self.run, which=lambda name: name if name in tools else None)
 
-    return VolumeSkill(run=run), state
+    def run(self, cmd, **kw):
+        self.ran.append(cmd)
+        out, ok, last = "", True, cmd[-1]
+        if cmd[0] == "wpctl":
+            ok = self.pipewire_running
+        if cmd[1] == "scontrols":
+            out = "".join(f"Simple mixer control '{c}',0\n" for c in self.controls)
+        elif last.endswith("%"):
+            self.level = int(last[:-1])
+        elif last in ("mute", "unmute") or cmd[1] == "set-mute":
+            ok = ok and (self.mute_switch or cmd[0] == "wpctl")
+            if ok:
+                self.muted = last in ("mute", "1")
+        elif cmd[0] == "wpctl":
+            out = f"Volume: {self.level / 100:.2f}" + (" [MUTED]" if self.muted else "")
+        else:
+            out = f"  Mono: Playback -2000 [{self.level}%] [-20.00dB] [on]\n"
+        return SimpleNamespace(returncode=0 if ok else 1, stdout=out, stderr="" if ok else "not running")
+
+
+@pytest.fixture(params=["wpctl", "amixer"])
+def volume(request):
+    return FakeMixer([request.param])
 
 
 @pytest.mark.parametrize(
@@ -297,24 +328,39 @@ def volume():
     ],
 )
 def test_volume(volume, said, reply, level):
-    skill, state = volume
-    assert ask(skill, said) == reply
-    assert state["level"] == level
+    assert ask(volume.skill, said) == reply
+    assert volume.level == level
 
 
 def test_mute_happens_after_saying_so(volume):
-    skill, state = volume
-    reply = ask(skill, "Mute")
+    reply = ask(volume.skill, "Mute")
     assert isinstance(reply, SkillReply) and reply.text == "Muting."
-    assert state["scripts"] == []  # not muted yet: the confirmation would be silent
+    assert not volume.muted  # not yet: the confirmation would be silent
     reply.then()
-    assert state["scripts"] == ["set volume with output muted"]
+    assert volume.muted
+    assert ask(volume.skill, "Unmute") == "Unmuted." and not volume.muted
 
 
 def test_volume_at_the_limits(volume):
-    skill, state = volume
-    state["level"] = 100
-    assert ask(skill, "louder") == "The volume is already at maximum."
+    volume.level = 100
+    assert ask(volume.skill, "louder") == "The volume is already at maximum."
+
+
+def test_alsa_is_used_when_pipewire_is_not_running():
+    mixer = FakeMixer(["wpctl", "amixer"], pipewire_running=False)
+    assert ask(mixer.skill, "Set the volume to 60 percent") == "Volume set to 60 percent."
+    assert mixer.level == 60 and mixer.ran[-2] == ["amixer", "-M", "sset", "PCM", "60%"]
+
+
+def test_muting_without_a_mute_switch_turns_it_down():
+    mixer = FakeMixer(["amixer"], mute_switch=False)
+    ask(mixer.skill, "Mute").then()
+    assert mixer.level == 0
+
+
+def test_no_volume_control_at_all():
+    with pytest.raises(RuntimeError, match="can't find a volume control"):
+        ask(FakeMixer([]).skill, "Turn it up")
 
 
 # ---------------------------------------------------------------- help and offline
@@ -346,8 +392,8 @@ def test_router_order_and_fallthrough(tmp_path):
     skills = default_skills(FakeTimers())
     apps = next(s for s in skills.skills if s.name == "apps")
     apps.app_dirs = [tmp_path]
-    (tmp_path / "Weather.app").mkdir()
-    apps.run = lambda cmd, **kw: SimpleNamespace(returncode=0)
+    desktop_file(tmp_path, "weather.desktop", "Weather")
+    apps.popen, apps.which, apps.display = (lambda cmd, **kw: None), (lambda name: name), (lambda: True)
 
     assert skills.handle("Start a timer for 2 minutes")[0] == "timer"  # not an app called "a timer"
     assert skills.handle("Open Weather")[0] == "apps"  # the app, not "no internet"
@@ -364,3 +410,27 @@ def test_router_turns_errors_into_a_reply():
 
     name, reply = Skills([Broken()]).handle("anything")
     assert name == "broken" and reply.text == "Sorry, that didn't work: no output device"
+
+
+@pytest.mark.parametrize(
+    "heard, meant",  # what Moonshine wrote for these commands in different voices
+    [
+        ("Said a time of the five minutes.", "set a timer for 5 minutes"),
+        ("Set a time of the 5 minutes.", "set a timer for 5 minutes"),
+        ("Said the volume to thirty per cent.", "set the volume to 30 percent"),
+        ("Turned the volume up.", "turn the volume up"),
+        ("Once the date to-day.", "what's the date today"),
+        ("Can sell the timer.", "cancel the timer"),
+    ],
+)
+def test_common_mishearings_are_understood(heard, meant):
+    assert normalize(heard) == meant
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["he said the volume was too high", "once the war ended what happened", "can sell by dates be ignored",
+     "who turned the lights off", "said the raven nevermore"],
+)
+def test_ordinary_sentences_are_not_rewritten(text):
+    assert normalize(text) == text

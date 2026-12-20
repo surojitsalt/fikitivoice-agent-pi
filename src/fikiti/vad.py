@@ -9,6 +9,7 @@ from typing import Protocol
 import numpy as np
 
 from .config import ListenConfig
+from .wake import session
 
 SAMPLE_RATE = 16_000
 FRAME = 512  # samples per VAD frame at 16 kHz (32 ms), fixed by the Silero model
@@ -27,14 +28,7 @@ class SileroVAD:
     def __init__(self) -> None:
         from importlib.resources import files
 
-        import onnxruntime as rt
-
-        options = rt.SessionOptions()
-        options.intra_op_num_threads = 1  # a tiny model: more threads only add overhead
-        options.inter_op_num_threads = 1
-        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-        path = files("silero_vad.data") / "silero_vad.onnx"
-        self._session = rt.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+        self._session = session(files("fikiti") / "assets" / "silero_vad_16k.onnx")
         self._sr = np.array(SAMPLE_RATE, dtype=np.int64)
         self.reset()
 
@@ -71,6 +65,11 @@ class UtteranceDetector:
     @property
     def in_speech(self) -> bool:
         return self._frames is not None
+
+    @property
+    def seconds(self) -> float:
+        """How much of the utterance in progress has been collected so far."""
+        return len(self._frames or ()) * FRAME / SAMPLE_RATE
 
     @property
     def heard_speech(self) -> bool:
@@ -120,7 +119,7 @@ class Listener:
 
     `on_state` is told "hearing" when speech starts, "listening" when it ends
     or turns out to be noise, and "muted" once if the microphone delivers
-    nothing but digital silence (usually a missing macOS permission).
+    nothing but digital silence (usually a muted or missing microphone).
     """
 
     def __init__(self, cfg: ListenConfig, max_seconds: float, stream: FrameSource, vad: Callable) -> None:

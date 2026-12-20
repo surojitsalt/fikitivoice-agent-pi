@@ -1,0 +1,17 @@
+# Starts Fikiti with the Raspberry Pi, waiting for "hey Fikiti". Set up as described in the README:
+#   mkdir -p ~/.config/systemd/user && cp deploy/fikiti.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now fikiti
+#   sudo loginctl enable-linger $USER      (so it runs without anyone logging in)
+[Unit]
+Description=Fikiti voice assistant
+After=pipewire.service wireplumber.service
+
+[Service]
+# Change this if you cloned the project somewhere else (%h is your home folder).
+WorkingDirectory=%h/fikitivoice-agent-pi
+ExecStart=%h/.local/bin/uv run --no-sync fikiti ui --no-browser
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

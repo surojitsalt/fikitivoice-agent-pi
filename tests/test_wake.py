@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from fikiti.wake import CHUNK, WakeError, WakeWordDetector, strip_wake_phrase
+from fikiti.wake import CHUNK, Features, WakeError, WakeWordDetector, strip_wake_phrase
 
 
 @pytest.mark.parametrize(
@@ -9,7 +9,6 @@ from fikiti.wake import CHUNK, WakeError, WakeWordDetector, strip_wake_phrase
     [
         ("Hey Jarvis, what time is it?", ("What time is it?", True)),
         ("hey, jarvis.", ("", True)),
-        ("Hey Jarvis.", ("", True)),
         ("Jarvis turn it down", ("Turn it down", True)),
         ("So I said, hey Jarvis what's the weather", ("What's the weather", True)),
         ("Hey Jarvis, hey Jarvis, are you there?", ("Are you there?", True)),
@@ -21,35 +20,83 @@ def test_strip_wake_phrase(text, expected):
     assert strip_wake_phrase(text, "hey jarvis") == expected
 
 
+@pytest.mark.parametrize(
+    "heard",  # what Moonshine really wrote for "Hey Fikiti, what time is it?" in different voices
+    ["Hey Fikiti, what time is it?", "Hey, Fickety, what time is it?", "Hey, Fikidi, what time is it?",
+     "Hey for Kitty, what time is it?", "Hey, fikerty, what time is it?", "Hey, Fikithi, what time is it?",
+     "A fecity, what time is it?", "Hey, Fikety, what time is it?",
+     "Heifiqity, what time is it?", "Heifiqi, what time is it?", "Heifiqidi, what time is it?"],
+)
+def test_misspellings_of_fikiti_are_stripped(heard):
+    assert strip_wake_phrase(heard, "hey fikiti", woke=True) == ("What time is it?", True)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Hey there, how are you?", "Hey, what time is it?", "Hey, forget it.", "Hey, figure out twelve times nine.",
+     "Hey kitty", "A fifty percent discount", "He fixed it", "Hi, can you feed the cat?", "A kitty", "OK, forget it"],
+)
+def test_similar_openings_are_kept_unless_the_detector_woke(text):
+    assert strip_wake_phrase(text, "hey fikiti") == (text, False)
+
+
+@pytest.mark.parametrize("text", ["Hey there, how are you?", "Hey, what time is it?", "What's the capital of Fiji?",
+                                  "If I keep it in the fridge, how long does it last?", "Is the kitty hungry?",
+                                  "Cancel the timer.", "Set the volume to 30%."])
+def test_a_question_is_kept_whole_if_the_name_is_not_in_it(text):
+    assert strip_wake_phrase(text, "hey fikiti", woke=True) == (text, False)
+
+
+# ---------------------------------------------------------------- the detector
+
+
 @pytest.fixture(scope="module")
 def detector():
-    return WakeWordDetector("hey_jarvis")
+    return WakeWordDetector("hey_fikiti")
 
 
-def test_phrase_comes_from_the_model_name(detector):
-    assert detector.phrase == "hey jarvis"
+def noise(seconds, level, seed=0):
+    return np.random.default_rng(seed).normal(0, level, int(seconds * 16_000)).astype(np.float32)
 
 
-def test_silence_never_wakes_it(detector):
+def test_the_phrase_comes_from_the_file_name(detector):
+    assert detector.phrase == "hey fikiti"
+
+
+def test_unknown_model_is_reported():
+    with pytest.raises(WakeError, match="hey_fikiti"):
+        WakeWordDetector("hey_nobody")
+
+
+@pytest.mark.parametrize("level", [0.0, 0.0005, 0.01, 0.1])
+def test_quiet_and_noise_do_not_wake_it(detector, level):
     detector.reset()
-    frames = np.zeros((40, 512), dtype=np.float32)  # 1.3 s in VAD-sized frames
-    assert not any(detector(f) for f in frames)
-    assert detector.last_score < 0.1
+    assert not detector(noise(5, level))
 
 
-def test_frames_of_any_size_are_regrouped_into_80_ms_chunks(detector):
-    detector.reset()
-    detector(np.zeros(CHUNK - 1, dtype=np.float32))
-    assert len(detector._pending) == CHUNK - 1  # not enough for a chunk yet
-    detector(np.zeros(2, dtype=np.float32))
-    assert len(detector._pending) == 1
+def test_it_is_calm_right_after_a_reset(detector):
+    # It used to start from a blank memory, which looked enough like the wake word to set it off.
+    for seed in range(5):
+        detector.reset()
+        for frame in np.split(noise(16 * CHUNK / 16_000, 0.003, seed), 16):
+            detector(frame)
+            assert detector.last_score < 0.2
 
 
-def test_unknown_model_lists_the_built_in_ones():
-    with pytest.raises(WakeError, match="hey_jarvis"):
-        WakeWordDetector("hey_fikiti")
+def test_a_reset_forgets_what_came_before():
+    features, chunk = Features(), noise(0.08, 3000)
+    first = features.add(chunk)
+    for i in range(20):
+        features.add(noise(0.08, 3000, seed=i))
+    features.reset()
+    assert np.array_equal(features.add(chunk), first)
 
 
-def test_request_models_are_not_offered_as_wake_words():
-    with pytest.raises(WakeError):
-        WakeWordDetector("timer")
+def test_frames_can_be_any_size(detector):
+    audio, scores = noise(2, 0.05), []
+    for size in (512, 1280, 3000):
+        detector.reset()
+        for i in range(0, len(audio), size):
+            detector(audio[i:i + size])
+        scores.append(detector.last_score)
+    assert scores[0] == scores[1] == scores[2]

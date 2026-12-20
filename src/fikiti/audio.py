@@ -15,7 +15,7 @@ import numpy as np
 log = logging.getLogger("fikiti")
 
 # A working stream calls back every few milliseconds, even when silent. This long
-# without a callback means its device has gone (AirPods disconnected, mic unplugged).
+# without a callback means its device has gone (Bluetooth headphones disconnected, mic unplugged).
 STALL_SECONDS = 2.0
 RETRY_SECONDS = 3.0
 
@@ -89,12 +89,14 @@ class AudioPlayer:
     """Plays mono float32 clips in order, gap-free, and can stop mid-clip instantly.
 
     The output stream stays open and emits silence when there's nothing to play,
-    so starting the next clip has no device start-up delay.
+    so starting the next clip has no device start-up delay. If the device can't play
+    at `sample_rate` (many USB and HDMI outputs only do 48 kHz), clips are resampled.
     """
 
     def __init__(self, sample_rate: int, device: int | str | None = None, clock=time.monotonic) -> None:
         self.sample_rate = sample_rate
         self.device = device
+        self._stream_rate = sample_rate
         self.first_sound_at: float | None = None  # perf_counter() when sound first started; reset by caller
         self._clock = clock
         self._last_callback = 0.0
@@ -134,14 +136,15 @@ class AudioPlayer:
     def _open_stream(self) -> None:
         import sounddevice as sd
 
-        stream = sd.OutputStream(
-            samplerate=self.sample_rate,
-            channels=1,
-            dtype="float32",
-            latency="low",
-            device=self.device,
-            callback=self._callback,
-        )
+        def open_at(rate: int):
+            return sd.OutputStream(samplerate=rate, channels=1, dtype="float32", latency="low",
+                                   device=self.device, callback=self._callback)
+
+        try:
+            stream, self._stream_rate = open_at(self.sample_rate), self.sample_rate
+        except sd.PortAudioError:
+            native = int(sd.query_devices(self.device, "output")["default_samplerate"])
+            stream, self._stream_rate = open_at(native), native
         stream.start()
         self._stream = stream
         self._last_callback = self._clock()
@@ -166,7 +169,7 @@ class AudioPlayer:
         self.close()
 
     def play(self, samples: np.ndarray) -> None:
-        clip = np.ascontiguousarray(samples, dtype=np.float32).reshape(-1)
+        clip = np.ascontiguousarray(resample(samples, self.sample_rate, self._stream_rate), dtype=np.float32)
         if clip.size == 0:
             return
         with self._lock:
@@ -215,10 +218,8 @@ class AudioPlayer:
 class Recorder:
     """Records mono float32 audio from the microphone between start() and stop().
 
-    The input stream is opened only while recording, so the macOS microphone
-    indicator is on only while you're actually being recorded. If the device
-    can't capture at `sample_rate` directly, it records at the device's own rate
-    and resamples.
+    The input stream is opened only while recording. If the device can't capture at
+    `sample_rate` directly, it records at the device's own rate and resamples.
     """
 
     def __init__(self, sample_rate: int = 16_000, max_seconds: float = 30.0, device: int | str | None = None) -> None:
@@ -365,12 +366,12 @@ class MicStream:
         self._queue.put(resample(indata[:, 0].copy(), self._stream_rate, self.sample_rate))
 
 
-def output_device_name() -> str:
-    """The default output device's name (e.g. "MacBook Pro Speakers"), or "" if unknown."""
+def output_device_name(device: int | str | None = None) -> str:
+    """The output device's name (e.g. "USB Audio Device"), or "" if unknown."""
     try:
         import sounddevice as sd
 
-        return str(sd.query_devices(kind="output")["name"])
+        return str(sd.query_devices(device, "output")["name"])
     except Exception:
         return ""
 

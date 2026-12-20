@@ -45,7 +45,7 @@ class Speaker:
         self._warm_up = warm_up
         self._ready = threading.Event()
         self._startup_error: Exception | None = None
-        # Kokoro trims silence from each clip, so add a pause that fits how the chunk ends.
+        # A clip ends with only 0.05-0.15 s of quiet, so add a pause that fits how the chunk ends.
         # A chunk cut mid-clause (the short first chunk of a reply) gets none.
         self._sentence_pause = np.zeros(int(sentence_pause * tts.sample_rate), dtype=np.float32)
         self._clause_pause = np.zeros(int(clause_pause * tts.sample_rate), dtype=np.float32)
@@ -133,8 +133,7 @@ class Speaker:
 
     def _run(self) -> None:
         if self._warm_up:
-            # The first inference on any thread is ~3x slower (≈900 vs 275 ms for a short
-            # phrase on an M1 Max), so pay that here rather than on the first reply.
+            # The first run is slower than the rest, so pay that here rather than on the first reply.
             try:
                 self._tts.synthesize("Hello.")
             except Exception as e:
@@ -158,12 +157,12 @@ class Speaker:
 
 
 @contextmanager
-def open_speaker(cfg: TTSConfig, warm_up: bool = True) -> Iterator[Speaker]:
-    """Load Kokoro, open the default output device, and yield a ready Speaker."""
-    from .tts import KokoroTTS
+def open_speaker(cfg: TTSConfig, warm_up: bool = True, device: int | str | None = None) -> Iterator[Speaker]:
+    """Load the voice, open the output device, and yield a ready Speaker."""
+    from .tts import PiperTTS
 
-    tts = KokoroTTS(cfg)
-    with AudioPlayer(tts.sample_rate) as player:
+    tts = PiperTTS(cfg)
+    with AudioPlayer(tts.sample_rate, device) as player:
         speaker = Speaker(tts, player, warm_up=warm_up)
         try:
             speaker.wait_ready()

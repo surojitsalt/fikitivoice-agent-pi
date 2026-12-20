@@ -1,9 +1,8 @@
-"""Kokoro text-to-speech."""
+"""Text to speech with a Piper voice, run by sherpa-onnx."""
 
 from __future__ import annotations
 
-import subprocess
-import sys
+from pathlib import Path
 
 import numpy as np
 
@@ -14,46 +13,35 @@ class TTSError(RuntimeError):
     """Speech synthesis can't start; the message is safe to show the user."""
 
 
-class KokoroTTS:
+def voice_file(model_dir: Path) -> Path | None:
+    """The voice's .onnx file: each Piper voice folder holds exactly one, named after the voice."""
+    return next(iter(sorted(model_dir.glob("*.onnx"))), None)
+
+
+class PiperTTS:
     def __init__(self, cfg: TTSConfig) -> None:
-        for path in (cfg.model_path, cfg.voices_path):
-            if not path.exists():
-                raise TTSError(f"Kokoro file missing: {path}. Run `uv run fikiti download-models`.")
+        model = voice_file(cfg.model_dir)
+        if model is None or not (cfg.model_dir / "tokens.txt").exists() or not (cfg.model_dir / "espeak-ng-data").is_dir():
+            raise TTSError(f"Voice files missing from {cfg.model_dir}. Run `uv run fikiti download-models`.")
 
-        # Imported here so text-only runs don't pay for loading onnxruntime.
-        import onnxruntime as rt
-        from kokoro_onnx import SAMPLE_RATE, Kokoro
+        import sherpa_onnx  # imported here so text-only runs don't load it
 
-        options = rt.SessionOptions()
-        if threads := _performance_cores():
-            # On Apple Silicon, spreading work onto the efficiency cores makes each
-            # inference slower (measured ~28% on an M1 Max), so use only the fast ones.
-            options.intra_op_num_threads = threads
-        # Idle onnxruntime threads busy-wait by default, stealing CPU from Ollama while
-        # both run at once. Off, synthesis during generation went from ~580 to ~370 ms
-        # and Ollama from ~95 to ~160 tokens/s (M1 Max).
-        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-        session = rt.InferenceSession(str(cfg.model_path), options, providers=["CPUExecutionProvider"])
-
+        config = sherpa_onnx.OfflineTtsConfig(
+            model=sherpa_onnx.OfflineTtsModelConfig(
+                vits=sherpa_onnx.OfflineTtsVitsModelConfig(
+                    model=str(model),
+                    tokens=str(cfg.model_dir / "tokens.txt"),
+                    data_dir=str(cfg.model_dir / "espeak-ng-data"),
+                ),
+                num_threads=cfg.threads,
+            ),
+        )
+        if not config.validate():
+            raise TTSError(f"The voice in {cfg.model_dir} can't be used (sherpa-onnx rejected it).")
         self.cfg = cfg
-        self.sample_rate = SAMPLE_RATE
-        self._kokoro = Kokoro.from_session(session, str(cfg.voices_path))
-        voices = self._kokoro.get_voices()
-        if cfg.voice not in voices:
-            raise TTSError(f"Unknown Kokoro voice {cfg.voice!r}. Available: {', '.join(voices)}")
+        self._tts = sherpa_onnx.OfflineTts(config)
+        self.sample_rate = self._tts.sample_rate
 
     def synthesize(self, text: str) -> np.ndarray:
-        samples, _ = self._kokoro.create(text, voice=self.cfg.voice, speed=self.cfg.speed, lang=self.cfg.lang)
-        return np.asarray(samples, dtype=np.float32).reshape(-1)
-
-
-def _performance_cores() -> int | None:
-    if sys.platform != "darwin":
-        return None
-    try:
-        out = subprocess.run(
-            ["sysctl", "-n", "hw.perflevel0.physicalcpu"], capture_output=True, text=True, check=True
-        ).stdout
-        return int(out)
-    except (OSError, ValueError, subprocess.CalledProcessError):
-        return None  # Intel Mac or older macOS: let onnxruntime decide
+        audio = self._tts.generate(text, sid=self.cfg.speaker, speed=self.cfg.speed)
+        return np.asarray(audio.samples, dtype=np.float32).reshape(-1)

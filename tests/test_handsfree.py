@@ -145,9 +145,10 @@ def test_question_in_the_same_breath_as_the_wake_word():
 
 def test_wake_word_alone_then_the_question():
     script = speech(10, wake_at=8) + quiet() + speech() + quiet()
-    hf, session, *_ = make(script, "Hey Jarvis.", "What's the weather like?")
+    hf, session, stt, *_ = make(script, "What's the weather like?")
     hf.run()
     assert session.asked == ["What's the weather like?"]
+    assert stt.calls == 1  # the wake word itself isn't transcribed, so it can't be misheard as a question
 
 
 def test_speech_without_the_wake_word_is_ignored_while_asleep():
@@ -173,9 +174,9 @@ def test_after_the_follow_up_window_it_goes_back_to_sleep():
 
 def test_wake_word_alone_then_silence_goes_back_to_sleep():
     script = speech(10, wake_at=8) + quiet() + quiet(60) + speech() + quiet()
-    hf, session, stt, *_ = make(script, "Hey Jarvis.")
+    hf, session, stt, *_ = make(script)
     hf.run()
-    assert session.asked == [] and stt.calls == 1
+    assert session.asked == [] and stt.calls == 0
 
 
 def test_stop_phrase_ends_the_turn_without_asking_the_model():
@@ -247,12 +248,13 @@ def test_with_interrupt_off_the_mic_is_ignored_while_talking():
 @pytest.mark.parametrize(
     "mode, device, wake, expected",
     [
-        ("auto", "MacBook Pro Speakers", True, "wake_word"),
+        ("auto", "USB Audio Device", True, "wake_word"),
         ("auto", "External Headphones", True, "speech"),
+        ("auto", "bcm2835 Headphones: - (hw:0,0)", True, "wake_word"),  # the Pi's own socket: probably a speaker
         ("auto", "Someone's AirPods Pro", True, "speech"),
         ("auto", "LG UltraFine Display Audio", True, "wake_word"),  # unknown: assume it can hear itself
-        ("auto", "MacBook Pro Speakers", False, "off"),
-        ("speech", "MacBook Pro Speakers", True, "speech"),  # explicit choice wins
+        ("auto", "USB Audio Device", False, "off"),
+        ("speech", "USB Audio Device", True, "speech"),  # explicit choice wins
         ("off", "External Headphones", True, "off"),
     ],
 )
@@ -286,7 +288,7 @@ def test_timer_alerts_are_not_heard_as_questions():
 
 
 class FailingSTT(FakeSTT):
-    """Raises for the first `failures` calls, as a Whisper hiccup would."""
+    """Raises for the first `failures` calls, as a speech recognition hiccup would."""
 
     def __init__(self, failures, *texts):
         super().__init__(*texts)
@@ -342,7 +344,7 @@ def test_asked_to_stop_while_talking_it_stops_talking():
     def read_then_stop(timeout):
         frame = real_read(timeout)
         if speaker.busy:
-            hf.stop.set()  # the menu-bar app switching modes mid-answer
+            hf.stop.set()  # the web page switching modes mid-answer
         return frame
 
     hf.stream.read = read_then_stop

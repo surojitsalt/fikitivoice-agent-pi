@@ -19,24 +19,16 @@ def test_is_local(host, local):
     assert is_local(host) is local
 
 
-def test_start_ollama_prefers_the_app(tmp_path):
-    ran = []
-    app = tmp_path / "Ollama.app"
-    app.mkdir()
-    assert start_ollama(run=lambda cmd, **kw: ran.append(cmd), app=app) == "the Ollama app"
-    assert ran == [["open", "-g", "-a", str(app)]]
-
-
-def test_start_ollama_falls_back_to_the_command(tmp_path, monkeypatch):
+def test_start_ollama(monkeypatch):
     started = []
     monkeypatch.setattr("shutil.which", lambda name: "/usr/local/bin/ollama")
-    how = start_ollama(popen=lambda cmd, **kw: started.append((cmd, kw["start_new_session"])), app=tmp_path / "none.app")
+    how = start_ollama(popen=lambda cmd, **kw: started.append((cmd, kw["start_new_session"])))
     assert how == "ollama serve" and started == [(["/usr/local/bin/ollama", "serve"], True)]
 
 
-def test_start_ollama_when_not_installed(tmp_path, monkeypatch):
+def test_start_ollama_when_not_installed(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: None)
-    assert start_ollama(app=tmp_path / "none.app") is None
+    assert start_ollama() is None
 
 
 class FlakySession:
@@ -72,10 +64,10 @@ def test_wait_until_ready_passes_other_errors_on():
 
 
 def test_connect_starts_ollama_when_it_is_down(monkeypatch, capsys):
-    monkeypatch.setattr(llm, "start_ollama", lambda: "the Ollama app")
+    monkeypatch.setattr(llm, "start_ollama", lambda: "ollama serve")
     monkeypatch.setattr(llm, "wait_until_ready", lambda session, timeout: True)
     assert connect(Config().llm, FlakySession(failures=1))
-    assert "starting the Ollama app" in capsys.readouterr().out
+    assert "starting ollama serve" in capsys.readouterr().out
 
 
 def test_connect_does_not_start_a_remote_ollama(monkeypatch):

@@ -33,6 +33,17 @@ _POLITE_START = re.compile(
     r"^(?:(?:hey|hi|ok|okay|so|um|uh|oh|please|fikiti|can you|could you|would you|will you|"
     r"i want you to|i'd like you to|i need you to|go ahead and|just)\s+)+"
 )
+# What the small speech recognizer tends to write for common commands. Each fix applies only
+# where the rest of the sentence leaves no doubt, so ordinary questions are left alone.
+_MISHEARD = [
+    (re.compile(r"\bper cent\b"), "percent"),
+    (re.compile(r"\bto day\b"), "today"),
+    (re.compile(r"^once the (?=(?:date|time)\b)"), "what's the "),
+    (re.compile(r"^(?:said|sat|sit|sets?) (?=(?:a|the) (?:timer?|alarm|volume)\b)"), "set "),
+    (re.compile(r"^set a timer? (?:of|or|for|at|to) (?:the )?(?=\d+ (?:second|minute|hour))"), "set a timer for "),
+    (re.compile(r"^turned (?=(?:the volume|the sound|the music|it) (?:up|down)$)"), "turn "),
+    (re.compile(r"^can sell (?=(?:the|my|that|all) )"), "cancel "),
+]
 _POLITE_END = re.compile(r"(?:\s+(?:please|for me|thanks|thank you|right now))+$")
 
 
@@ -44,8 +55,10 @@ def normalize(text: str) -> str:
     t = re.sub(r"[^\w\s'.%+\-*/^()×÷√]", " ", t)  # drop ? ! , and the like; keep maths symbols
     t = re.sub(r"\.(?!\d)", " ", t)  # full stops, but not decimal points
     t = words_to_numbers(" ".join(t.split()))
-    t = _POLITE_START.sub("", t)
-    return _POLITE_END.sub("", t).strip()
+    t = _POLITE_END.sub("", _POLITE_START.sub("", t)).strip()
+    for pattern, meant in _MISHEARD:
+        t = pattern.sub(meant, t)
+    return t
 
 
 class Skills:

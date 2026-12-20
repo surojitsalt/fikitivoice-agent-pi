@@ -69,15 +69,23 @@ def test_streams_chunks_and_records_turn():
     assert client.streams[0].closed
 
 
-def test_history_is_trimmed_to_whole_turns():
-    client = FakeClient(replies=[[f"answer {i}"] for i in range(5)])
-    session = make_session(client, max_history_turns=2)
+def test_a_full_history_loses_half_its_turns_at_once():
+    client = FakeClient(replies=[[f"answer {i}"] for i in range(7)])
+    session = make_session(client, max_history_turns=4)
 
-    for i in range(5):
+    sizes = []
+    for i in range(7):
         list(session.stream_reply(f"question {i}"))
+        sizes.append(len(session.history) // 2)
 
-    assert [m["content"] for m in session.history] == ["question 3", "answer 3", "question 4", "answer 4"]
-    assert session.history[0]["role"] == "user"
+    assert sizes == [1, 2, 3, 4, 2, 3, 4]  # so most questions leave the start of the prompt as it was
+    assert [m["content"] for m in session.history[:2]] == ["question 3", "answer 3"]  # whole turns, newest kept
+
+
+def test_no_history_at_all():
+    session = make_session(FakeClient(replies=[["ok"]]), max_history_turns=0)
+    list(session.stream_reply("hi"))
+    assert session.history == []
 
 
 def test_interrupted_reply_keeps_partial_text_and_closes_stream():
@@ -132,7 +140,12 @@ def test_ensure_ready_translates_errors(error, expected):
         session.ensure_ready()
 
 
-def test_ensure_ready_preloads_model():
-    client = FakeClient()
-    make_session(client, model="llama3.2:1b", keep_alive="5m").ensure_ready()
-    assert client.calls == [{"model": "llama3.2:1b", "messages": [], "keep_alive": "5m"}]
+def test_ensure_ready_reads_the_system_prompt_ahead_of_the_first_question():
+    client = FakeClient(replies=[["hello"]])
+    session = make_session(client, keep_alive="5m")
+    session.ensure_ready()
+    warm_up = client.calls[0]
+    assert [m["role"] for m in warm_up["messages"]] == ["system"]
+    assert warm_up["options"]["num_predict"] == 1 and warm_up["keep_alive"] == "5m"
+    list(session.stream_reply("hi"))
+    assert client.calls[1]["options"]["num_ctx"] == warm_up["options"]["num_ctx"]  # else Ollama reloads the model
